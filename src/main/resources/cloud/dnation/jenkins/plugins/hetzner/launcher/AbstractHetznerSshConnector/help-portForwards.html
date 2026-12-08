@@ -1,0 +1,36 @@
+<!--
+     Copyright 2026 https://dnation.cloud
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<div>
+    Services to tunnel from the Jenkins controller to the agent through the agent's SSH connection
+    (SSH remote port forwarding). Lets agents outside your internal network reach selected internal services.
+    <p>
+    One entry per line, <code>#</code> starts a comment:
+    <pre>[bindAddress:]bindPort=targetHost:targetPort</pre>
+    Example:
+    <pre>
+127.0.0.17:8888=nexus.internal.example.com:8888
+127.0.0.38:8183=broker.internal.example.com:8183</pre>
+    The agent listens on <code>bindAddress:bindPort</code> (default bind address <code>127.0.0.1</code>);
+    connections are opened from the controller to <code>targetHost:targetPort</code>.
+    <p>
+    Requirements on the agent image:
+    <ul>
+        <li><code>AllowTcpForwarding yes</code> in sshd (default).</li>
+        <li><code>GatewayPorts clientspecified</code> in sshd if any bind address other than
+            <code>127.0.0.1</code>/<code>localhost</code> is used.</li>
+    </ul>
+    Forwards live as long as the agent connection. If a forward cannot be established, the agent launch fails.
+</div>

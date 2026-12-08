@@ -24,6 +24,7 @@ import com.cloudbees.jenkins.plugins.sshcredentials.SSHAuthenticator;
 import com.cloudbees.jenkins.plugins.sshcredentials.impl.BasicSSHUserPrivateKey;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.Uninterruptibles;
+import com.trilead.ssh2.ChannelCondition;
 import com.trilead.ssh2.Connection;
 import com.trilead.ssh2.SCPClient;
 import com.trilead.ssh2.ServerHostKeyVerifier;
@@ -41,6 +42,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -99,6 +101,7 @@ public class HetznerServerComputerLauncher extends ComputerLauncher {
                 "Missing node or server instance data in computer %s", computer.getName());
         final String remoteFs = getRemoteFs(node);
         final Connection connection = setupConnection(node, logger, listener);
+        setupPortForwards(connection, logger);
         copyAgent(connection, hcomputer, logger, remoteFs);
         launchAgent(connection, hcomputer, logger, listener, remoteFs);
     }
@@ -183,6 +186,86 @@ public class HetznerServerComputerLauncher extends ComputerLauncher {
             }
         }
         throw new AbortException("Failed to launch agent");
+    }
+
+    /**
+     * Requests the configured remote port forwards on the agent connection, so the agent can reach selected
+     * services through the controller. Forwards live as long as the connection, i.e. as long as the agent.
+     * On any failure the connection is closed and the launch is aborted.
+     */
+    private void setupPortForwards(Connection connection, Helper.LogAdapter logger)
+            throws IOException, InterruptedException {
+        final List<PortForwardSpec> specs;
+        try {
+            specs = connector.getPortForwardSpecs();
+        } catch (IllegalArgumentException e) {
+            connection.close();
+            throw new AbortException("Invalid port forward configuration: " + e.getMessage());
+        }
+        if (specs.isEmpty()) {
+            return;
+        }
+        try {
+            if (connector.isUpdateHostsFile()) {
+                updateHostsFile(connection, specs, logger);
+            }
+            for (PortForwardSpec spec : specs) {
+                logger.info("Requesting remote port forward " + spec);
+                try {
+                    connection.requestRemotePortForwarding(spec.getBindAddress(), spec.getBindPort(),
+                            spec.getTargetHost(), spec.getTargetPort());
+                } catch (IOException e) {
+                    logger.error("Remote port forward " + spec + " failed", e);
+                    throw new AbortException("Remote port forward " + spec + " failed: " + e.getMessage()
+                            + " (check AllowTcpForwarding and GatewayPorts in sshd_config on the agent)");
+                }
+            }
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            connection.close();
+            throw e;
+        }
+    }
+
+    /**
+     * Adds "bindAddress targetHost" lines to /etc/hosts on the agent (idempotent), so builds can keep using the
+     * original host names. Host names and addresses are restricted by {@link PortForwardSpec} to
+     * [0-9A-Za-z.-], so they are safe to embed in the shell command.
+     */
+    private void updateHostsFile(Connection connection, List<PortForwardSpec> specs, Helper.LogAdapter logger)
+            throws IOException, InterruptedException {
+        final StringBuilder script = new StringBuilder();
+        for (PortForwardSpec spec : specs) {
+            final String entry = spec.getHostsEntry();
+            if (entry == null) {
+                continue;
+            }
+            if (script.length() > 0) {
+                script.append(" && ");
+            }
+            script.append("{ grep -qxF \"").append(entry).append("\" /etc/hosts || echo \"")
+                    .append(entry).append("\" >> /etc/hosts; }");
+        }
+        if (script.length() == 0) {
+            return;
+        }
+        final boolean asRoot = "root".equals(connector.getUsernameOverride());
+        final String cmd = (asRoot ? "" : "sudo -n ") + "sh -c '" + script + "'";
+        logger.info("Updating /etc/hosts on agent for " + specs.size() + " port forward(s)");
+        final Session session = connection.openSession();
+        try {
+            session.execCommand(cmd);
+            session.getStdin().close();
+            final String stdout = new String(session.getStdout().readAllBytes(), StandardCharsets.UTF_8);
+            final String stderr = new String(session.getStderr().readAllBytes(), StandardCharsets.UTF_8);
+            session.waitForCondition(ChannelCondition.EXIT_STATUS, 30_000);
+            final Integer exitStatus = session.getExitStatus();
+            if (exitStatus == null || exitStatus != 0) {
+                throw new AbortException("Updating /etc/hosts on agent failed (exit status " + exitStatus + "): "
+                        + (stderr + stdout).trim());
+            }
+        } finally {
+            session.close();
+        }
     }
 
     public void signalTermination() {

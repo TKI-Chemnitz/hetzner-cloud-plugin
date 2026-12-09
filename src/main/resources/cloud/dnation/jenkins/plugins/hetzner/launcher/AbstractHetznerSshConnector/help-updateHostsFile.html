@@ -17,5 +17,6 @@
     If checked, a line <code>bindAddress targetHost</code> is added to <code>/etc/hosts</code> on the agent for every
     port forward whose target is a host name, so builds can keep using the original host names
     (including TLS host name verification).
+    Afterwards <code>dnsmasq</code> is reloaded if it is running, so containers using it as DNS server see the new names.
     Requires connecting as <code>root</code>, or a user with password-less <code>sudo</code>.
 </div>

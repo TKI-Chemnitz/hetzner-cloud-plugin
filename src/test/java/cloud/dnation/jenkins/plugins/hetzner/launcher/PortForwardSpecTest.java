@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,5 +65,27 @@ class PortForwardSpecTest {
 
         assertThrows(IllegalArgumentException.class, () -> PortForwardSpec.parse("70000=host:80"));
         assertThrows(IllegalArgumentException.class, () -> PortForwardSpec.parse("80=host:0"));
+    }
+
+    @Test
+    void hostsUpdateScriptAddsEntriesAndReloadsDnsmasq() {
+        final String script = PortForwardSpec.buildHostsUpdateScript(PortForwardSpec.parse(
+                "127.0.0.17:8888=srv17.example.com:8888\n"
+                        + "127.0.0.5:22=192.168.1.5:22\n"));
+        assertTrue(script.contains("grep -qxF \"127.0.0.17 srv17.example.com\" /etc/hosts"), script);
+        assertTrue(script.contains("echo \"127.0.0.17 srv17.example.com\" >> /etc/hosts"), script);
+        assertFalse(script.contains("192.168.1.5"), script);
+
+        final int reload = script.indexOf("systemctl reload dnsmasq");
+        assertTrue(reload > 0, script);
+        assertTrue(reload > script.lastIndexOf("/etc/hosts"), script);
+        assertTrue(script.contains("systemctl is-active --quiet dnsmasq"), script);
+
+        assertFalse(script.contains("'"), script);
+    }
+
+    @Test
+    void hostsUpdateScriptIsNullForIpTargetsOnly() {
+        assertNull(PortForwardSpec.buildHostsUpdateScript(PortForwardSpec.parse("127.0.0.5:22=192.168.1.5:22")));
     }
 }

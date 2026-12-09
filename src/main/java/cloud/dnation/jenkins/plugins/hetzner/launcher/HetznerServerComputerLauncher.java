@@ -229,23 +229,12 @@ public class HetznerServerComputerLauncher extends ComputerLauncher {
     /**
      * Adds "bindAddress targetHost" lines to /etc/hosts on the agent (idempotent), so builds can keep using the
      * original host names. Host names and addresses are restricted by {@link PortForwardSpec} to
-     * [0-9A-Za-z.-], so they are safe to embed in the shell command.
+     * [0-9A-Za-z.-], so they are safe to embed in the shell command. Reloads dnsmasq afterwards if it is running.
      */
     private void updateHostsFile(Connection connection, List<PortForwardSpec> specs, Helper.LogAdapter logger)
             throws IOException, InterruptedException {
-        final StringBuilder script = new StringBuilder();
-        for (PortForwardSpec spec : specs) {
-            final String entry = spec.getHostsEntry();
-            if (entry == null) {
-                continue;
-            }
-            if (script.length() > 0) {
-                script.append(" && ");
-            }
-            script.append("{ grep -qxF \"").append(entry).append("\" /etc/hosts || echo \"")
-                    .append(entry).append("\" >> /etc/hosts; }");
-        }
-        if (script.length() == 0) {
+        final String script = PortForwardSpec.buildHostsUpdateScript(specs);
+        if (script == null) {
             return;
         }
         final boolean asRoot = "root".equals(connector.getUsernameOverride());

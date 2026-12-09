@@ -89,6 +89,36 @@ public final class PortForwardSpec {
     }
 
     /**
+     * Builds the shell snippet that adds the {@link #getHostsEntry() hosts entries} of the given specs to
+     * {@code /etc/hosts} (idempotent) and then reloads dnsmasq if it is running, because dnsmasq reads
+     * {@code /etc/hosts} only on start or reload. If dnsmasq is not running, the reload part does nothing and
+     * exits with status 0. The snippet contains no single quotes, so it can be wrapped in {@code sh -c '...'}.
+     *
+     * @return the snippet, or {@code null} if no spec has a host name target
+     */
+    public static String buildHostsUpdateScript(List<PortForwardSpec> specs) {
+        final StringBuilder script = new StringBuilder();
+        for (PortForwardSpec spec : specs) {
+            final String entry = spec.getHostsEntry();
+            if (entry == null) {
+                continue;
+            }
+            if (script.length() > 0) {
+                script.append(" && ");
+            }
+            script.append("{ grep -qxF \"").append(entry).append("\" /etc/hosts || echo \"")
+                    .append(entry).append("\" >> /etc/hosts; }");
+        }
+        if (script.length() == 0) {
+            return null;
+        }
+        script.append(" && { if command -v systemctl >/dev/null 2>&1")
+                .append(" && systemctl is-active --quiet dnsmasq 2>/dev/null;")
+                .append(" then systemctl reload dnsmasq; fi; }");
+        return script.toString();
+    }
+
+    /**
      * Parses the multi-line text from the server template configuration.
      *
      * @throws IllegalArgumentException with the offending line number if a line is invalid

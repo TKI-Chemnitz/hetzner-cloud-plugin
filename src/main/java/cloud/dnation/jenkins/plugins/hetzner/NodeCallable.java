@@ -15,6 +15,7 @@
  */
 package cloud.dnation.jenkins.plugins.hetzner;
 
+import cloud.dnation.hetznerclient.ActionDetail;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.Uninterruptibles;
 import hudson.model.Computer;
@@ -23,9 +24,13 @@ import jenkins.model.Jenkins;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -42,27 +47,33 @@ class NodeCallable implements Callable<Node> {
             if (computer != null && computer.isOnline()) {
                 return agent;
             }
-            serverInfo = cloud.getResourceManager().createServer(agent);
+            serverInfo = createServer();
         } finally {
             creationFinished.run();
         }
         agent.setServerInstance(serverInfo);
         final String serverName = serverInfo.getServerDetail().getName();
-        boolean running = false;
-        final int bootDeadline = agent.getTemplate().getBootDeadline();
-        //wait for status == "running", but at most 15 minutes
-        final WaitStrategy waitStrategy = new WaitStrategy(bootDeadline, 45, 15);
-        while (!waitStrategy.isDeadLineOver()) {
-            waitStrategy.waitNext();
-            if (agent.isAlive()) {
-                log.info("Server '{}' is now running, waiting 10 seconds before proceeding", serverName);
-                Uninterruptibles.sleepUninterruptibly(10, TimeUnit.SECONDS);
-                running = true;
-                break;
-            }
+        final int bootDeadlineMinutes = agent.getTemplate().getBootDeadline();
+        final ActionDetail createAction = serverInfo.getCreateAction();
+        Preconditions.checkState(createAction != null,
+                "Server '%s' was created but no action was returned by the API", serverName);
+        final long deadline = System.currentTimeMillis() + bootDeadlineMinutes * 60L * 1000L;
+        final List<ActionDetail> actions = new ArrayList<>();
+        actions.add(createAction);
+        actions.addAll(serverInfo.getNextActions());
+        log.info("Server '{}' created, waiting for actions {} to complete", serverName,
+                actions.stream().map(a -> a.getCommand() + "#" + a.getId()).collect(Collectors.toList()));
+        // create_server succeeds as soon as the server exists; start_server (and network
+        // attachments) are separate follow-up actions returned in next_actions.
+        for (ActionDetail action : actions) {
+            cloud.getResourceManager().waitForAction(action.getId(), remaining(deadline), 5_000);
         }
-        Preconditions.checkState(running, "Server '%s' didn't start after 15 minutes, giving up",
-                serverName);
+        cloud.getResourceManager().refreshServerInfo(serverInfo);
+        final String status = serverInfo.getServerDetail() != null ? serverInfo.getServerDetail().getStatus() : null;
+        Preconditions.checkState("running".equals(status),
+                "Server '%s' actions completed but server is not running (status: %s)", serverName, status);
+        log.info("Server '{}' is now running, waiting 10 seconds before proceeding", serverName);
+        Uninterruptibles.sleepUninterruptibly(10, TimeUnit.SECONDS);
         Jenkins.get().addNode(agent);
         computer = agent.toComputer();
         int retry = 5;
@@ -89,31 +100,27 @@ class NodeCallable implements Callable<Node> {
         return agent;
     }
 
-    private static final class WaitStrategy {
-        private final int firstInterval;
-        private final int subsequentIntervals;
-        private final long deadlineNanos;
-        private boolean first = true;
-
-        private WaitStrategy(int deadlineMinutes, int firstInterval, int subsequentIntervals) {
-            deadlineNanos = System.nanoTime() + deadlineMinutes * 60L * 1_000_000_000L;
-            this.firstInterval = firstInterval;
-            this.subsequentIntervals = subsequentIntervals;
+    /**
+     * Create the server, and pause the template after a failed creation so the next provisioning
+     * cycles do not repeat the same failing API call (see {@link CreationBackoff}).
+     */
+    private HetznerServerInfo createServer() {
+        final HetznerServerTemplate template = agent.getTemplate();
+        final HetznerServerInfo serverInfo;
+        try {
+            serverInfo = cloud.getResourceManager().createServer(agent);
+        } catch (RuntimeException e) {
+            final CreationBackoff backoff = template.getCreationBackoff();
+            final Duration delay = backoff.recordFailure();
+            log.warn("Server creation for template '{}' failed ({} in a row), not using the template for {} s",
+                    template.getName(), backoff.getFailures(), delay.toSeconds());
+            throw e;
         }
+        template.getCreationBackoff().recordSuccess();
+        return serverInfo;
+    }
 
-        boolean isDeadLineOver() {
-            return System.nanoTime() > deadlineNanos;
-        }
-
-        void waitNext() {
-            final int waitSeconds;
-            if (first) {
-                first = false;
-                waitSeconds = firstInterval;
-            } else {
-                waitSeconds = subsequentIntervals;
-            }
-            Uninterruptibles.sleepUninterruptibly(waitSeconds, TimeUnit.SECONDS);
-        }
+    private static long remaining(long deadline) {
+        return Math.max(0, deadline - System.currentTimeMillis());
     }
 }

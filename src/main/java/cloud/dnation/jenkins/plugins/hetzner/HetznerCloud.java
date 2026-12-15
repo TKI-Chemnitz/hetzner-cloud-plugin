@@ -172,15 +172,20 @@ public class HetznerCloud extends AbstractCloudImpl {
         final List<PlannedNode> plannedNodes = new ArrayList<>();
         final Label label = state.getLabel();
         final List<HetznerServerTemplate> matchingTemplates = getTemplates(label);
+        if (matchingTemplates.isEmpty() || excessWorkload <= 0) {
+            return plannedNodes;
+        }
         final Jenkins jenkinsInstance = Jenkins.get();
+        // One server listing per call. The servers this loop orders are not listed yet; they are counted
+        // by reserveSlot() until their createServer call returns.
+        final int running = runningNodeCount();
+        final int instanceCap = getInstanceCap();
         try {
             while (excessWorkload > 0) {
                 if (jenkinsInstance.isQuietingDown() || jenkinsInstance.isTerminating()) {
                     log.warn("Jenkins is going down, no new nodes will be provisioned");
                     break;
                 }
-                int running = runningNodeCount();
-                int instanceCap = getInstanceCap();
                 final HetznerServerTemplate template = pickTemplate(matchingTemplates);
                 if (!reserveSlot(instanceCap, running)) {
                     log.warn("Cloud capacity reached ({}). Has {} VMs running and {} being created, "
@@ -223,8 +228,11 @@ public class HetznerCloud extends AbstractCloudImpl {
         return !getTemplates(state.getLabel()).isEmpty();
     }
 
+    /**
+     * Templates that match the label and are not backing off after a failed server creation.
+     */
     private List<HetznerServerTemplate> getTemplates(Label label) {
-        return serverTemplates.stream().filter(t -> {
+        return serverTemplates.stream().filter(t -> !t.getCreationBackoff().isActive()).filter(t -> {
                     //no labels has been provided in template
                     if (t.getLabels().isEmpty()) {
                         return Node.Mode.NORMAL.equals(t.getMode());

@@ -36,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,6 +101,11 @@ class HetznerCloudInstanceCapTest {
         final HetznerServerTemplate template = new HetznerServerTemplate("template-1", "java",
                 "name=img1", "nbg1", "cx21");
         template.setConnector(mock(AbstractHetznerSshConnector.class));
+        // createServer fails on purpose here; a clock that jumps past the longest pause on every read
+        // keeps the template from backing off, so every provision() call can still use it
+        final AtomicLong clock = new AtomicLong();
+        template.setCreationBackoff(new CreationBackoff(
+                () -> clock.addAndGet(CreationBackoff.MAX_DELAY.toMillis() + 1)));
         try (MockedStatic<HetznerCloudResourceManager> scope =
                      mockStatic(HetznerCloudResourceManager.class)) {
             scope.when(() -> HetznerCloudResourceManager.create(anyString())).thenReturn(rsrcMgr);
